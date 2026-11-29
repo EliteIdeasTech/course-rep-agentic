@@ -156,3 +156,21 @@ export function failureFromAudit(
     createdAt: row.createdAt,
   };
 }
+
+/**
+ * Main API exclusion reasons that mean "not a real student" (test lab,
+ * Play robot, reviewer, staff, demo school). Other reasons (signup floor,
+ * deleted, suspended) are not test traffic and are handled by the main API.
+ */
+const MAIN_API_TEST_REASONS: ReadonlySet<string> = new Set([
+  'test_account',
+  'reviewer',
+  'demo_school',
+  'test_email',
+  'play_robot',
+]);
+
+export function mainApiTestReason(c: { excludedReason?: string | null } | null | undefined): string | null {
+  const r = c?.excludedReason ?? null;
+  return r && MAIN_API_TEST_REASONS.has(r) ? r : null;
+}
