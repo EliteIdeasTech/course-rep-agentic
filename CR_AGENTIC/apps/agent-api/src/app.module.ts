@@ -13,6 +13,7 @@ import { MemoryModule } from './modules/memory/memory.module';
 import { EventsModule } from './modules/events/events.module';
 import { QueueModule } from './modules/queue/queue.module';
 import { CourseRepModule } from './integrations/course-rep/course-rep.module';
+import { SupportOpsModule } from './modules/support/support-ops.module';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { CourseRepModule } from './integrations/course-rep/course-rep.module';
     NotificationsModule,
     MemoryModule,
     EventsModule,
+    SupportOpsModule,
   ],
 })
 export class AppModule {}

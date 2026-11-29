@@ -25,6 +25,6 @@ import { FunnelErrorInterceptor } from './funnel-error.interceptor';
     FunnelErrorInterceptor,
     sessionStorageProvider,
   ],
-  exports: [OnboardingService],
+  exports: [OnboardingService, DeepDiscoveryService, PortalService],
 })
 export class OnboardingModule {}

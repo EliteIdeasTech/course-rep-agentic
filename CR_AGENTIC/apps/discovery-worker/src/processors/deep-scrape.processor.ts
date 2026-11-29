@@ -1,6 +1,12 @@
 import type { Page } from 'playwright';
 import Redis from 'ioredis';
-import { prisma, OnboardingStage, recordFunnelEvent, recordOnboardingTransition } from '@cr-agentic/database';
+import {
+  prisma,
+  OnboardingStage,
+  emitSupportEvent,
+  recordFunnelEvent,
+  recordOnboardingTransition,
+} from '@cr-agentic/database';
 import { classifyFunnelError } from '@cr-agentic/shared';
 import { createLogger, writeAuditLog } from '@cr-agentic/observability';
 import { enqueueJob } from '@cr-agentic/queue';
@@ -246,6 +252,9 @@ export class DeepScrapeProcessor {
           rawReason: 'deep_scrape_no_courses',
           source: 'discovery_worker',
         });
+      } else if (courseCount > 0) {
+        // Support ping (no-op unless SUPPORT_WEBHOOK_* is set). Fire-and-forget.
+        emitSupportEvent('courses_imported', data.onboardingSessionId, { step: 'importing', courseCount });
       }
       logger.info({ onboardingSessionId: data.onboardingSessionId, courseCount }, 'Deep scrape complete');
       return;
