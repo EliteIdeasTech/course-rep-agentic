@@ -1,5 +1,6 @@
 import {
   classifyFunnelError,
+  supportEventForFunnel,
   funnelReasonForLoginReason,
   funnelStepForStage,
   sanitizeFunnelMessage,
@@ -8,6 +9,7 @@ import {
 } from '@cr-agentic/shared';
 import { Prisma } from '@prisma/client';
 import { prisma } from './index';
+import { emitSupportEvent } from './support-webhook';
 
 export interface FunnelEventInput {
   sessionId: string;
@@ -52,6 +54,20 @@ export async function recordFunnelEvent(input: FunnelEventInput): Promise<void> 
         metadata: metadata as Prisma.InputJsonValue | undefined,
       },
     });
+  } catch {
+    // swallow: observability only
+  }
+  try {
+    // Support ping (no-op unless SUPPORT_WEBHOOK_URL + SECRET are set). Not awaited.
+    const kind = supportEventForFunnel(input);
+    if (kind) {
+      emitSupportEvent(kind, input.sessionId, {
+        step: input.step ?? null,
+        errorCode: kind === 'portal_found' ? null : (input.reason ?? null),
+        rawErrorCode: kind === 'portal_found' ? null : (input.rawReason ?? null),
+        errorMessage: kind === 'portal_found' ? null : (input.message ?? null),
+      });
+    }
   } catch {
     // swallow: observability only
   }

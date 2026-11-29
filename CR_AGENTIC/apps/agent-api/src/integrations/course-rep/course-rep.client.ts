@@ -212,6 +212,42 @@ export class CourseRepClient {
       body: JSON.stringify(payload),
     });
   }
+
+  /** Support agent: signup date, contact channels and outreach eligibility per user. */
+  async supportContactInfo(userIds: string[]): Promise<SupportContactInfo[]> {
+    return this.request<SupportContactInfo[]>('/internal/support/users/contact-info', {
+      method: 'POST',
+      body: JSON.stringify({ userIds }),
+    });
+  }
+
+  /** Support agent: eligible users who picked a school but have no course offerings. */
+  async supportUnconnectedUsers(days: number, limit: number): Promise<SupportContactInfo[]> {
+    return this.request<SupportContactInfo[]>(
+      `/internal/support/unconnected-users?days=${encodeURIComponent(String(days))}&limit=${encodeURIComponent(String(limit))}`,
+    );
+  }
+
+  /** Support agent: templated outreach (email or push). Rate limit + log live in the main API. */
+  async supportOutreach(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('/internal/support/outreach', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+}
+
+export interface SupportContactInfo {
+  userId: string;
+  signupAt: string | null;
+  hasEmail: boolean;
+  hasPushToken: boolean;
+  universityId: string | null;
+  universityName: string | null;
+  hasCourseOfferings: boolean;
+  eligibleForOutreach: boolean;
+  excludedReason: string | null;
+  lastOutreachAt: string | null;
 }
 
 /**

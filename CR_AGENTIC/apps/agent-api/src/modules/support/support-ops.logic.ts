@@ -1,0 +1,119 @@
+/**
+ * Pure rules for the support agent ops API (no Nest / Prisma), unit-tested.
+ */
+import { timingSafeEqual, createHash } from 'crypto';
+
+/** Bearer check against SUPPORT_AGENT_API_KEY. Empty key = API disabled. */
+export function supportKeyMatches(authorization: string | undefined, expected: string | undefined): boolean {
+  if (!expected || expected.length < 24 || !authorization) return false;
+  const m = /^Bearer\s+(.+)$/i.exec(authorization.trim());
+  if (!m) return false;
+  const a = Buffer.from(m[1].trim());
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Short, non-reversible label for logs (never log the key). */
+export function keyFingerprint(authorization: string | undefined): string {
+  const token = (authorization ?? '').replace(/^Bearer\s+/i, '').trim();
+  return token ? createHash('sha256').update(token).digest('hex').slice(0, 8) : 'none';
+}
+
+export function clampInt(raw: unknown, def: number, min: number, max: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+export type RetryAction = 'deep_scrape' | 'portal_discovery' | 'none';
+
+export interface RetryPlan {
+  action: RetryAction;
+  /** Why nothing can be done server-side, when action is 'none'. */
+  reason?:
+    | 'needs_student_login'
+    | 'discovery_already_running'
+    | 'already_complete'
+    | 'no_connected_account'
+    | 'session_closed'
+    | 'session_expired';
+}
+
+/**
+ * What a server-side retry can do for a session. Anything that needs the
+ * student's password, OTP or captcha is 'none' + needs_student_login: the
+ * agent never has portal credentials.
+ */
+export function planRetry(s: {
+  stage: string;
+  discoveryStatus: string | null;
+  hasConnectedAccount: boolean;
+  expired: boolean;
+  isDemo?: boolean;
+}): RetryPlan {
+  if (s.expired) return { action: 'none', reason: 'session_expired' };
+  switch (s.stage) {
+    case 'UNIVERSITY_SELECTED':
+    case 'PORTAL_SUGGESTED':
+      return s.isDemo ? { action: 'none', reason: 'session_closed' } : { action: 'portal_discovery' };
+    case 'PORTAL_DISCOVERING':
+      return { action: 'none', reason: 'discovery_already_running' };
+    case 'SESSION_CAPTURED':
+    case 'DEEP_DISCOVERY':
+      return s.hasConnectedAccount
+        ? { action: 'deep_scrape' }
+        : { action: 'none', reason: 'no_connected_account' };
+    case 'ONBOARDING_COMPLETE':
+      return { action: 'none', reason: 'already_complete' };
+    case 'CANCELLED':
+      return { action: 'none', reason: 'session_closed' };
+    default:
+      // PORTAL_CONFIRMED, AWAITING_LOGIN, LOGIN_IN_PROGRESS, REAUTH_REQUIRED, FAILED
+      return { action: 'none', reason: 'needs_student_login' };
+  }
+}
+
+export const PORTAL_STATUSES = ['not_found', 'found', 'login_failed', 'importing', 'fixed', 'unknown'] as const;
+export type PortalStatus = (typeof PORTAL_STATUSES)[number];
+
+const LOGIN_REASONS = new Set([
+  'login_rejected',
+  'login_not_confirmed',
+  'otp_required',
+  'captcha_required',
+  'sso_required',
+  'interactive_required',
+  'session_expired',
+  'invalid_credentials',
+]);
+
+/** Best-effort portal status for outreach copy, from the latest session. */
+export function portalStatusFor(s: {
+  stage: string | null;
+  candidateCount: number;
+  lastFailureReason: string | null;
+}): PortalStatus {
+  if (!s.stage) return 'unknown';
+  if (s.lastFailureReason === 'no_portal_found') return 'not_found';
+  if (s.stage === 'REAUTH_REQUIRED' || (s.lastFailureReason && LOGIN_REASONS.has(s.lastFailureReason))) {
+    return 'login_failed';
+  }
+  if (s.stage === 'SESSION_CAPTURED' || s.stage === 'DEEP_DISCOVERY') return 'importing';
+  if (['PORTAL_SUGGESTED', 'PORTAL_CONFIRMED', 'AWAITING_LOGIN', 'LOGIN_IN_PROGRESS'].includes(s.stage)) {
+    return 'found';
+  }
+  if (s.stage === 'PORTAL_DISCOVERING' || s.stage === 'UNIVERSITY_SELECTED') {
+    return s.candidateCount > 0 ? 'found' : 'unknown';
+  }
+  if (s.stage === 'FAILED') return s.candidateCount > 0 ? 'found' : 'not_found';
+  return 'unknown';
+}
+
+export const OUTREACH_CHANNELS = ['email', 'push'] as const;
+export type OutreachChannel = (typeof OUTREACH_CHANNELS)[number];
+
+/** Must match course-rep-backend support-outreach templates. */
+export const OUTREACH_TEMPLATES = ['portal_help', 'portal_fixed_retry', 'use_without_portal'] as const;
+export type OutreachTemplate = (typeof OUTREACH_TEMPLATES)[number];
+
+export const OUTREACH_NOTE_MAX = 300;
