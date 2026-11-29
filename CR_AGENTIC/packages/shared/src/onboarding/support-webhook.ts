@@ -251,6 +251,8 @@ export function buildSupportPush(
     route: '/school-connect',
     source: 'support',
     template,
+    // The app opens school-connect only for this account (shared phones).
+    targetUserId: ctx.userId,
     ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
   };
   if (template === 'courses_imported') {

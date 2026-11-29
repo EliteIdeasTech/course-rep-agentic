@@ -193,3 +193,9 @@ test('hub signature header name and value match X-CR-Signature', () => {
   const expected = createHmac('sha256', 'routine-secret').update(body).digest('hex');
   assert.equal(sig, `sha256=${expected}`);
 });
+
+test('support pushes carry targetUserId for the app-side account check', () => {
+  const p = buildSupportPush('portal_found', { userId: 'u-1', sessionId: 's-1', now: new Date() });
+  assert.equal(p.data.targetUserId, 'u-1');
+  assert.equal(p.data.route, '/school-connect');
+});
