@@ -28,6 +28,8 @@ const CLIENT_REASONS: ReadonlySet<string> = new Set([
 ]);
 const STAFF_DOMAINS = ['courserep.ng', 'courserep.org', 'courserep.com'];
 const EXAMPLE_DOMAINS = ['example.com', 'example.org', 'example.net', 'test.com'];
+/** Firebase Test Lab signs in with Google accounts on this domain. */
+const TEST_LAB_DOMAINS = ['cloudtestlabaccounts.com'];
 
 /** App Review / Play reviewer logins: appreview*, reviewerapp*. */
 export function isReviewerIdentity(value: string | null | undefined): boolean {
@@ -44,6 +46,7 @@ export function classifyTestEmail(
   if (extraEmails.map((e) => e.trim().toLowerCase()).includes(mail)) return 'staff';
   if (isReviewerIdentity(mail)) return 'reviewer';
   const domain = mail.slice(mail.lastIndexOf('@') + 1);
+  if (TEST_LAB_DOMAINS.includes(domain)) return 'test_lab';
   if (EXAMPLE_DOMAINS.includes(domain)) return 'example_domain';
   if (STAFF_DOMAINS.includes(domain)) return 'staff';
   return null;

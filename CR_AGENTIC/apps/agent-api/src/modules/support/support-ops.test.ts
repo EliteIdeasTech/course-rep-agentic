@@ -17,7 +17,7 @@ import {
   verifySupportWebhookSignature,
 } from '@cr-agentic/shared';
 import { supportWebhookConfig } from '@cr-agentic/database';
-import { clampInt, failureFromAudit, keyFingerprint, planRetry, portalStatusFor, supportKeyMatches } from './support-ops.logic';
+import { clampInt, failureFromAudit, keyFingerprint, mainApiTestReason, planRetry, portalStatusFor, supportKeyMatches } from './support-ops.logic';
 
 test('funnel rows map to support events', () => {
   assert.equal(supportEventForFunnel({ event: 'failed', reason: 'start_failed' }), 'start_failed');
@@ -198,4 +198,13 @@ test('support pushes carry targetUserId for the app-side account check', () => {
   const p = buildSupportPush('portal_found', { userId: 'u-1', sessionId: 's-1', now: new Date() });
   assert.equal(p.data.targetUserId, 'u-1');
   assert.equal(p.data.route, '/school-connect');
+});
+
+test('mainApiTestReason: test lab / robots / reviewers block, other exclusions do not', () => {
+  assert.equal(mainApiTestReason({ excludedReason: 'test_email' }), 'test_email'); // e.g. @cloudtestlabaccounts.com
+  assert.equal(mainApiTestReason({ excludedReason: 'play_robot' }), 'play_robot');
+  assert.equal(mainApiTestReason({ excludedReason: 'test_account' }), 'test_account');
+  assert.equal(mainApiTestReason({ excludedReason: 'signed_up_before_2026_10_01' }), null);
+  assert.equal(mainApiTestReason({ excludedReason: null }), null);
+  assert.equal(mainApiTestReason(undefined), null);
 });

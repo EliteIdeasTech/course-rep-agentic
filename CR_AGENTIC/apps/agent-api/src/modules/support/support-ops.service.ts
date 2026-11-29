@@ -29,6 +29,7 @@ import {
   clampInt,
   FAILURE_STAGES,
   failureFromAudit,
+  mainApiTestReason,
   planRetry,
   type SupportFailureView,
   portalStatusFor,
@@ -391,7 +392,7 @@ export class SupportOpsService {
 
     const eligible = [...merged.values()]
       .filter((c) => c.eligibleForOutreach && !c.hasCourseOfferings)
-      .filter((c) => !testUsers.has(c.userId))
+      .filter((c) => !testUsers.has(c.userId) && !mainApiTestReason(c))
       // Defence in depth: the main API already applies the floor.
       .filter((c) => c.signupAt && new Date(c.signupAt).getTime() >= OUTREACH_SIGNUP_FLOOR.getTime())
       .sort((a, b) => (b.signupAt ?? '').localeCompare(a.signupAt ?? ''))
@@ -399,6 +400,24 @@ export class SupportOpsService {
 
     const items = await Promise.all(eligible.map((c) => this.unconnectedView(c)));
     return { days, since, floor: OUTREACH_SIGNUP_FLOOR, count: items.length, items };
+  }
+
+  /**
+   * Session signals first (no network), then the main API's account check
+   * (email domain e.g. Firebase Test Lab, Play robot, test flag). Fails closed:
+   * if the main API cannot be asked, nothing is sent.
+   */
+  private async testReasonFor(userId: string): Promise<string | null> {
+    const fromSessions = (await this.testUserIds([userId])).get(userId);
+    if (fromSessions) return fromSessions;
+    let info: SupportContactInfo | undefined;
+    try {
+      [info] = await this.courseRep.supportContactInfo([userId]);
+    } catch (err) {
+      this.logger.warn({ userId, err: (err as Error).message }, 'support: contact-info check failed; refusing send');
+      return 'eligibility_check_failed';
+    }
+    return mainApiTestReason(info);
   }
 
   /** Users with any test / demo / reviewer session, across all their sessions. */
@@ -542,7 +561,7 @@ export class SupportOpsService {
     if (session && !sessionCanReceivePush(session.metadata)) {
       throw new ConflictException({ sent: false, reason: 'guest_session_not_claimed' });
     }
-    const testReason = (await this.testUserIds([userId])).get(userId);
+    const testReason = await this.testReasonFor(userId);
     if (testReason) {
       throw new ConflictException({ sent: false, reason: 'test_or_demo_account', detail: testReason });
     }
@@ -594,7 +613,7 @@ export class SupportOpsService {
     },
   ) {
     const session = await this.pickSession(userId, dto.sessionId).catch(() => null);
-    const testReason = (await this.testUserIds([userId])).get(userId);
+    const testReason = await this.testReasonFor(userId);
     if (testReason) {
       throw new ConflictException({ sent: false, reason: 'test_or_demo_account', detail: testReason });
     }

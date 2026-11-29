@@ -41,6 +41,9 @@ describe('test accounts', () => {
     assert.equal(classifyTestEmail('buchi@courserep.ng'), 'staff');
     assert.equal(classifyTestEmail('crtest@example.com'), 'example_domain');
     assert.equal(classifyTestEmail('student@gmail.com'), null);
+    assert.equal(classifyTestEmail('robot.x1@cloudtestlabaccounts.com'), 'test_lab');
+    assert.equal(classifyTestEmail(' Robot@CloudTestLabAccounts.COM '), 'test_lab');
+    assert.equal(classifyTestEmail('ada@cloudtestlabaccounts.com.ng'), null);
     assert.equal(classifyTestEmail('tester@gmail.com', ['Tester@gmail.com']), 'staff');
   });
   it('demo school wins, then email, then a known client hint', () => {
