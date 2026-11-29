@@ -1,10 +1,12 @@
 import { randomUUID } from 'crypto';
 import {
+  SUPPORT_HUB_SIGNATURE_HEADER,
   SUPPORT_SIGNATURE_HEADER,
   buildSupportWebhookPayload,
   safePortalUrl,
   sessionIsTestAccount,
   signSupportWebhookBody,
+  supportTestSignal,
   type SupportEventKind,
   type SupportWebhookPayload,
 } from '@cr-agentic/shared';
@@ -15,7 +17,7 @@ import { prisma } from './index';
  *
  * Env (all optional; unset URL or secret = disabled, nothing is sent):
  *   SUPPORT_WEBHOOK_URL         target (the support agent's webhook routine)
- *   SUPPORT_WEBHOOK_SECRET      HMAC-SHA256 key for X-CR-Signature
+ *   SUPPORT_WEBHOOK_SECRET      HMAC-SHA256 key for X-CR-Signature and X-Hub-Signature-256
  *   SUPPORT_WEBHOOK_TIMEOUT_MS  per-request timeout, default 3000, max 10000
  *   SUPPORT_WEBHOOK_INCLUDE_TEST  "true" to also send for test / reviewer accounts
  *
@@ -155,7 +157,12 @@ export async function buildSupportPayloadForSession(
     courseCount,
     stuckMinutes: extra.stuckMinutes ?? null,
     isGuest: meta.isGuest === true,
-    isTestAccount: sessionIsTestAccount(session.metadata),
+    isTestAccount:
+      sessionIsTestAccount(session.metadata) ||
+      supportTestSignal({
+        universityName: session.universityName,
+        portalUrls: [account?.lmsBaseUrl, candidate?.loginUrl],
+      }) !== null,
   });
 }
 
@@ -172,12 +179,15 @@ async function deliverSupportEvent(
   if (event === 'portal_found' && !payload.portalUrl) return;
 
   const body = JSON.stringify(payload);
+  const signature = signSupportWebhookBody(body, config.secret);
   const res = await fetch(config.url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'User-Agent': 'course-rep-agent-api/support-webhook',
-      [SUPPORT_SIGNATURE_HEADER]: signSupportWebhookBody(body, config.secret),
+      // Both headers carry sha256=<hex HMAC-SHA256(raw body, secret)>.
+      [SUPPORT_SIGNATURE_HEADER]: signature,
+      [SUPPORT_HUB_SIGNATURE_HEADER]: signature,
       'X-CR-Event': event,
       'X-CR-Delivery': payload.deliveryId,
     },
