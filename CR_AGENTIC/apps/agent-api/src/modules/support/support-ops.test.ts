@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'crypto';
 import {
   buildSupportPush,
   buildSupportWebhookPayload,
@@ -11,10 +12,12 @@ import {
   stuckMinutesFor,
   supportEventForFunnel,
   supportPushDedupeKey,
+  supportTestSignal,
+  SUPPORT_HUB_SIGNATURE_HEADER,
   verifySupportWebhookSignature,
 } from '@cr-agentic/shared';
 import { supportWebhookConfig } from '@cr-agentic/database';
-import { clampInt, keyFingerprint, planRetry, portalStatusFor, supportKeyMatches } from './support-ops.logic';
+import { clampInt, failureFromAudit, keyFingerprint, planRetry, portalStatusFor, supportKeyMatches } from './support-ops.logic';
 
 test('funnel rows map to support events', () => {
   assert.equal(supportEventForFunnel({ event: 'failed', reason: 'start_failed' }), 'start_failed');
@@ -150,4 +153,43 @@ test('emitSupportEvent returns immediately and never throws, even when delivery 
     console.warn = warn;
     process.env = prev;
   }
+});
+
+test('failureFromAudit: FAILED/REAUTH rows become sanitized failures, others ignored', () => {
+  const at = new Date('2026-11-29T10:00:00Z');
+  const strip = (m: string) => m.replace(/[^\s@]+@[^\s@]+/g, '[email]');
+  assert.equal(failureFromAudit({ fromStage: 'PORTAL_DISCOVERING', toStage: 'PORTAL_SUGGESTED', detail: {}, createdAt: at }, strip), null);
+  const f = failureFromAudit(
+    { fromStage: 'LOGIN_IN_PROGRESS', toStage: 'FAILED', detail: { reason: 'login_failed', message: 'bad login for a@b.com' }, createdAt: at },
+    strip,
+  )!;
+  assert.equal(f.reason, 'login_failed');
+  assert.equal(f.step, 'login_in_progress');
+  assert.equal(f.message, 'bad login for [email]');
+  assert.equal(f.source, 'audit');
+  const r = failureFromAudit({ fromStage: null, toStage: 'REAUTH_REQUIRED', detail: null, createdAt: at }, strip)!;
+  assert.equal(r.reason, 'reauth_required');
+  assert.equal(r.message, null);
+});
+
+test('supportTestSignal flags reviewer logins, demo school and demo portal, not short real names', () => {
+  assert.equal(supportTestSignal({ universityName: 'appreview@courserep.org' }), 'reviewer_login_as_school');
+  assert.equal(supportTestSignal({ universityName: 'reviewerapp001' }), 'reviewer_login_as_school');
+  assert.equal(supportTestSignal({ universityName: 'Course Rep Demo University' }), 'demo_university');
+  assert.equal(
+    supportTestSignal({ universityName: 'Aalborg University', portalUrls: ['https://demo.courserep.org/login'] }),
+    'demo_portal',
+  );
+  assert.equal(supportTestSignal({ universityName: 'UI', portalUrls: ['https://portal.ui.edu.ng'] }), null);
+  assert.equal(supportTestSignal({ universityName: 'Izmir Democracy University' }), null);
+  assert.equal(supportTestSignal({ universityName: 'University of Lagos', portalUrls: [null, 'not a url'] }), null);
+});
+
+test('hub signature header name and value match X-CR-Signature', () => {
+  assert.equal(SUPPORT_HUB_SIGNATURE_HEADER, 'X-Hub-Signature-256');
+  const body = JSON.stringify({ event: 'failed', id: 1 });
+  const sig = signSupportWebhookBody(body, 'routine-secret');
+  assert.match(sig, /^sha256=[0-9a-f]{64}$/);
+  const expected = createHmac('sha256', 'routine-secret').update(body).digest('hex');
+  assert.equal(sig, `sha256=${expected}`);
 });

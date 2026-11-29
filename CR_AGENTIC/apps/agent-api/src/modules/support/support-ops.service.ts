@@ -12,6 +12,7 @@ import {
   safePortalUrl,
   sanitizeFunnelMessage,
   sessionIsTestAccount,
+  supportTestSignal,
   type SupportPushTemplate,
 } from '@cr-agentic/shared';
 import { createLogger } from '@cr-agentic/observability';
@@ -26,7 +27,10 @@ import {
 } from '../../integrations/course-rep/course-rep.client';
 import {
   clampInt,
+  FAILURE_STAGES,
+  failureFromAudit,
   planRetry,
+  type SupportFailureView,
   portalStatusFor,
   type OutreachChannel,
   type OutreachTemplate,
@@ -116,8 +120,15 @@ export class SupportOpsService {
             })
           : Promise.resolve(null),
       ]);
-    const lastFailure = funnel.find((f) => f.event === 'failed');
+    const funnelFailure = funnel.find((f) => f.event === 'failed');
+    const lastFailure: SupportFailureView | null = funnelFailure
+      ? { ...funnelFailure, message: sanitizeFunnelMessage(funnelFailure.message ?? '') || null, source: 'funnel' as const }
+      : this.lastAuditFailure(audit);
     const meta = (s.metadata ?? {}) as Record<string, unknown>;
+    const testSignal = supportTestSignal({
+      universityName: s.universityName,
+      portalUrls: [account?.lmsBaseUrl, ...candidates.filter((c) => c.selected).map((c) => c.loginUrl)],
+    });
     return {
       jobId: s.id,
       stage: s.stage,
@@ -127,10 +138,11 @@ export class SupportOpsService {
       expiresAt: s.expiresAt,
       completedAt: s.completedAt,
       isGuest: meta.isGuest === true,
-      isTestAccount: sessionIsTestAccount(s.metadata),
+      isTestAccount: sessionIsTestAccount(s.metadata) || testSignal !== null,
+      testSignal,
       isDemo: sessionIsDemo(s.metadata),
-      lastError: this.safeLastError(s.lastError),
-      lastFailure: lastFailure ?? null,
+      lastError: this.safeLastError(s.lastError) ?? this.errorFromFailure(lastFailure),
+      lastFailure,
       portalStatus: portalStatusFor({
         stage: s.stage,
         candidateCount: candidates.length,
@@ -166,6 +178,47 @@ export class SupportOpsService {
         isDemo: sessionIsDemo(s.metadata),
       }),
     };
+  }
+
+  /** Latest FAILED / REAUTH_REQUIRED audit row as a sanitized failure. */
+  private lastAuditFailure(
+    audit: Array<{ fromStage: string | null; toStage: string; detail: unknown; createdAt: Date }>,
+  ): SupportFailureView | null {
+    for (let i = audit.length - 1; i >= 0; i -= 1) {
+      const f = failureFromAudit(audit[i], sanitizeFunnelMessage);
+      if (f) return f;
+    }
+    return null;
+  }
+
+  private errorFromFailure(f: { reason?: string | null; rawReason?: string | null; message?: string | null } | null) {
+    if (!f) return null;
+    return { reason: f.reason ?? null, code: f.rawReason ?? null, message: f.message ?? null };
+  }
+
+  /** Funnel `failed` row, else audit failure, else session.lastError, for one session. */
+  private async latestFailureFor(sessionId: string, sessionLastError: unknown): Promise<SupportFailureView | null> {
+    const [funnel, audit] = await Promise.all([
+      prisma.onboardingFunnelEvent.findFirst({
+        where: { onboardingSessionId: sessionId, event: 'failed' },
+        orderBy: { createdAt: 'desc' },
+        select: { reason: true, rawReason: true, message: true, step: true, createdAt: true },
+      }),
+      prisma.onboardingAuditEvent.findFirst({
+        where: { onboardingSessionId: sessionId, toStage: { in: [...FAILURE_STAGES] } },
+        orderBy: { createdAt: 'desc' },
+        select: { fromStage: true, toStage: true, detail: true, createdAt: true },
+      }),
+    ]);
+    const fromAudit = audit ? failureFromAudit(audit, sanitizeFunnelMessage) : null;
+    if (funnel && (!fromAudit || funnel.createdAt >= fromAudit.createdAt)) {
+      return { ...funnel, message: sanitizeFunnelMessage(funnel.message ?? '') || null, source: 'funnel' };
+    }
+    if (fromAudit) return fromAudit;
+    const le = this.safeLastError(sessionLastError);
+    return le && (le.reason || le.message)
+      ? { step: null, reason: le.reason, rawReason: le.code, message: le.message, source: 'session', createdAt: new Date(0) }
+      : null;
   }
 
   private safeLastError(raw: unknown) {
@@ -233,13 +286,55 @@ export class SupportOpsService {
         bySession.set(r.onboardingSessionId, { last: r, count: 1, reasons: new Set(r.reason ? [r.reason] : []) });
       }
     }
+    // Funnel rows are pruned and older app builds never sent them, so also
+    // take FAILED / REAUTH_REQUIRED transitions from the audit trail.
+    const auditRows = await prisma.onboardingAuditEvent.findMany({
+      where: { toStage: { in: [...FAILURE_STAGES] }, createdAt: { gte: since } },
+      orderBy: { createdAt: 'desc' },
+      take: 1000,
+      select: { onboardingSessionId: true, fromStage: true, toStage: true, detail: true, createdAt: true },
+    });
+    const auditBySession = new Map<string, { last: SupportFailureView; count: number }>();
+    for (const a of auditRows) {
+      const f = failureFromAudit(a, sanitizeFunnelMessage);
+      if (!f) continue;
+      const cur = auditBySession.get(a.onboardingSessionId);
+      if (cur) cur.count += 1;
+      else auditBySession.set(a.onboardingSessionId, { last: f, count: 1 });
+    }
+    const sessionIds = [...new Set([...bySession.keys(), ...auditBySession.keys()])];
     const sessions = await prisma.onboardingSession.findMany({
-      where: { id: { in: [...bySession.keys()] } },
-      select: { id: true, userId: true, universityId: true, universityName: true, stage: true, metadata: true, updatedAt: true },
+      where: { id: { in: sessionIds } },
+      select: {
+        id: true,
+        userId: true,
+        universityId: true,
+        universityName: true,
+        stage: true,
+        metadata: true,
+        lastError: true,
+        updatedAt: true,
+      },
     });
     const items = sessions
       .map((s) => {
-        const agg = bySession.get(s.id)!;
+        const funnelAgg = bySession.get(s.id);
+        const auditAgg = auditBySession.get(s.id);
+        const funnelLast: SupportFailureView | null = funnelAgg
+          ? {
+              ...funnelAgg.last,
+              message: sanitizeFunnelMessage(funnelAgg.last.message ?? '') || null,
+              source: 'funnel',
+            }
+          : null;
+        const last =
+          funnelLast && (!auditAgg || funnelLast.createdAt >= auditAgg.last.createdAt)
+            ? funnelLast
+            : (auditAgg?.last ?? funnelLast)!;
+        const reasons = new Set(funnelAgg?.reasons ?? []);
+        if (auditAgg?.last.reason) reasons.add(auditAgg.last.reason);
+        const agg = { count: Math.max(funnelAgg?.count ?? 0, auditAgg?.count ?? 0), last, reasons };
+        const testSignal = supportTestSignal({ universityName: s.universityName });
         return {
           jobId: s.id,
           userId: s.userId,
@@ -248,16 +343,20 @@ export class SupportOpsService {
           failureCount: agg.count,
           reasons: [...agg.reasons],
           lastFailure: agg.last,
+          lastError: this.safeLastError(s.lastError) ?? this.errorFromFailure(agg.last),
           isGuest: (s.metadata as { isGuest?: unknown } | null)?.isGuest === true,
-          isTestAccount: sessionIsTestAccount(s.metadata),
+          isTestAccount: sessionIsTestAccount(s.metadata) || testSignal !== null || sessionIsDemo(s.metadata),
+          testSignal,
         };
       })
       .sort((a, b) => b.lastFailure.createdAt.getTime() - a.lastFailure.createdAt.getTime());
     const byReason: Record<string, number> = {};
-    for (const i of items) for (const r of i.reasons) byReason[r] = (byReason[r] ?? 0) + 1;
+    for (const i of items) if (!i.isTestAccount) for (const r of i.reasons) byReason[r] = (byReason[r] ?? 0) + 1;
     const bySchool: Record<string, number> = {};
-    for (const i of items) bySchool[i.university.name] = (bySchool[i.university.name] ?? 0) + 1;
-    return { hours, since, sessionCount: items.length, byReason, bySchool, items };
+    for (const i of items) if (!i.isTestAccount) bySchool[i.university.name ?? 'unknown'] = (bySchool[i.university.name] ?? 0) + 1;
+    // Counts are students only; test / demo rows stay in `items` flagged.
+    const testCount = items.filter((i) => i.isTestAccount).length;
+    return { hours, since, sessionCount: items.length - testCount, testSessionCount: testCount, byReason, bySchool, items };
   }
 
   /* ---------------------------- unconnected --------------------------- */
@@ -276,11 +375,7 @@ export class SupportOpsService {
       take: 5000,
     });
     const agentUserIds = [
-      ...new Set(
-        sessions
-          .filter((s) => !sessionIsTestAccount(s.metadata) && !sessionIsDemo(s.metadata) && sessionCanReceivePush(s.metadata))
-          .map((s) => s.userId),
-      ),
+      ...new Set(sessions.filter((s) => sessionCanReceivePush(s.metadata)).map((s) => s.userId)),
     ];
     const contact: SupportContactInfo[] = [];
     for (let i = 0; i < agentUserIds.length; i += 100) {
@@ -290,8 +385,13 @@ export class SupportOpsService {
     const merged = new Map<string, SupportContactInfo>();
     for (const c of [...contact, ...fromMain]) merged.set(c.userId, c);
 
+    // A user is test traffic if ANY of their sessions is (App Review robots
+    // type the reviewer login as the school, or confirm demo.courserep.org).
+    const testUsers = await this.testUserIds([...merged.keys()]);
+
     const eligible = [...merged.values()]
       .filter((c) => c.eligibleForOutreach && !c.hasCourseOfferings)
+      .filter((c) => !testUsers.has(c.userId))
       // Defence in depth: the main API already applies the floor.
       .filter((c) => c.signupAt && new Date(c.signupAt).getTime() >= OUTREACH_SIGNUP_FLOOR.getTime())
       .sort((a, b) => (b.signupAt ?? '').localeCompare(a.signupAt ?? ''))
@@ -299,6 +399,50 @@ export class SupportOpsService {
 
     const items = await Promise.all(eligible.map((c) => this.unconnectedView(c)));
     return { days, since, floor: OUTREACH_SIGNUP_FLOOR, count: items.length, items };
+  }
+
+  /** Users with any test / demo / reviewer session, across all their sessions. */
+  async testUserIds(userIds: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (let i = 0; i < userIds.length; i += 500) {
+      const chunk = userIds.slice(i, i + 500);
+      const sessions = await prisma.onboardingSession.findMany({
+        where: { userId: { in: chunk } },
+        select: { id: true, userId: true, universityName: true, metadata: true, selectedCandidateId: true },
+      });
+      const selectedIds = sessions.map((s) => s.selectedCandidateId).filter((x): x is string => Boolean(x));
+      const [selected, accounts] = await Promise.all([
+        selectedIds.length
+          ? prisma.portalCandidate.findMany({ where: { id: { in: selectedIds } }, select: { id: true, loginUrl: true } })
+          : Promise.resolve([] as Array<{ id: string; loginUrl: string | null }>),
+        prisma.connectedAccount.findMany({
+          where: { onboardingSessionId: { in: sessions.map((s) => s.id) } },
+          select: { onboardingSessionId: true, lmsBaseUrl: true },
+        }),
+      ]);
+      const urlById = new Map(selected.map((c) => [c.id, c.loginUrl]));
+      const accountUrls = new Map<string, string[]>();
+      for (const a of accounts) {
+        if (!a.onboardingSessionId || !a.lmsBaseUrl) continue;
+        accountUrls.set(a.onboardingSessionId, [...(accountUrls.get(a.onboardingSessionId) ?? []), a.lmsBaseUrl]);
+      }
+      for (const s of sessions) {
+        if (out.has(s.userId)) continue;
+        const reason = sessionIsTestAccount(s.metadata)
+          ? 'test_account'
+          : sessionIsDemo(s.metadata)
+            ? 'demo_session'
+            : supportTestSignal({
+                universityName: s.universityName,
+                portalUrls: [
+                  s.selectedCandidateId ? urlById.get(s.selectedCandidateId) : null,
+                  ...(accountUrls.get(s.id) ?? []),
+                ],
+              });
+        if (reason) out.set(s.userId, reason);
+      }
+    }
+    return out;
   }
 
   private async unconnectedView(c: SupportContactInfo) {
@@ -318,15 +462,11 @@ export class SupportOpsService {
           orderBy: { confidence: 'desc' },
           select: { loginUrl: true },
         }),
-        prisma.onboardingFunnelEvent.findFirst({
-          where: { onboardingSessionId: latest.id, event: 'failed' },
-          orderBy: { createdAt: 'desc' },
-          select: { reason: true, rawReason: true, message: true, step: true, createdAt: true },
-        }),
+        this.latestFailureFor(latest.id, latest.lastError),
         prisma.portalCandidate.count({ where: { onboardingSessionId: latest.id } }),
       ]);
       portalUrl = safePortalUrl(account?.lmsBaseUrl) ?? safePortalUrl(candidate?.loginUrl);
-      lastError = failure ?? this.safeLastError(latest.lastError);
+      lastError = failure ? { ...failure } : null;
       portalStatus = portalStatusFor({ stage: latest.stage, candidateCount, lastFailureReason: failure?.reason ?? null });
     }
     return {
@@ -402,8 +542,9 @@ export class SupportOpsService {
     if (session && !sessionCanReceivePush(session.metadata)) {
       throw new ConflictException({ sent: false, reason: 'guest_session_not_claimed' });
     }
-    if (session && (sessionIsTestAccount(session.metadata) || sessionIsDemo(session.metadata))) {
-      throw new ConflictException({ sent: false, reason: 'test_or_demo_account' });
+    const testReason = (await this.testUserIds([userId])).get(userId);
+    if (testReason) {
+      throw new ConflictException({ sent: false, reason: 'test_or_demo_account', detail: testReason });
     }
     const push = buildSupportPush(template, {
       userId,
@@ -453,8 +594,9 @@ export class SupportOpsService {
     },
   ) {
     const session = await this.pickSession(userId, dto.sessionId).catch(() => null);
-    if (session && (sessionIsTestAccount(session.metadata) || sessionIsDemo(session.metadata))) {
-      throw new ConflictException({ sent: false, reason: 'test_or_demo_account' });
+    const testReason = (await this.testUserIds([userId])).get(userId);
+    if (testReason) {
+      throw new ConflictException({ sent: false, reason: 'test_or_demo_account', detail: testReason });
     }
     let portalStatus: PortalStatus = dto.portalStatus ?? 'unknown';
     if (!dto.portalStatus && session) {

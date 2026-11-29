@@ -145,6 +145,11 @@ export function buildSupportWebhookPayload(ctx: SupportWebhookContext): SupportW
 }
 
 export const SUPPORT_SIGNATURE_HEADER = 'X-CR-Signature';
+/**
+ * GitHub-style header for receivers that only understand X-Hub-Signature-256
+ * (e.g. the Grok Bot routine webhook). Same value as X-CR-Signature.
+ */
+export const SUPPORT_HUB_SIGNATURE_HEADER = 'X-Hub-Signature-256';
 
 /** `sha256=<hex HMAC-SHA256(secret, rawBody)>`. Sign the exact bytes you send. */
 export function signSupportWebhookBody(rawBody: string, secret: string): string {
@@ -262,4 +267,38 @@ export function buildSupportPush(
     dedupeKey,
     data: { ...base, status: 'portal_found' },
   };
+}
+
+/* ------------------------- test / demo detection ------------------------- */
+
+const STAFF_HOST = /(^|\.)courserep\.(org|ng|com)$/i;
+
+/**
+ * Why a portal-connect session is App Review / robot / demo traffic rather
+ * than a student, or null. Complements `sessionIsTestAccount` (metadata tag),
+ * catching sessions that were never tagged:
+ *  - reviewer logins typed into the school field (appreview@courserep.org),
+ *  - the Course Rep Demo University,
+ *  - a demo portal on a courserep.* host (demo.courserep.org).
+ * Deliberately no length rule: real schools are often 2-3 letters (UI, OAU).
+ */
+export function supportTestSignal(input: {
+  universityName?: string | null;
+  portalUrls?: ReadonlyArray<string | null | undefined>;
+}): 'reviewer_login_as_school' | 'demo_university' | 'demo_portal' | null {
+  const name = (input.universityName ?? '').trim().toLowerCase();
+  if (name.includes('@') || name.startsWith('appreview') || name.startsWith('reviewerapp')) {
+    return 'reviewer_login_as_school';
+  }
+  if (/course\s*rep\s*demo|demo\s+univ/.test(name)) return 'demo_university';
+  for (const raw of input.portalUrls ?? []) {
+    if (!raw) continue;
+    try {
+      const host = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname;
+      if (STAFF_HOST.test(host)) return 'demo_portal';
+    } catch {
+      /* not a URL */
+    }
+  }
+  return null;
 }

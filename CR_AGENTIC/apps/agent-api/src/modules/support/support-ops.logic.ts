@@ -117,3 +117,42 @@ export const OUTREACH_TEMPLATES = ['portal_help', 'portal_fixed_retry', 'use_wit
 export type OutreachTemplate = (typeof OUTREACH_TEMPLATES)[number];
 
 export const OUTREACH_NOTE_MAX = 300;
+
+/** Stages an audit row can move to that mean the attempt failed. */
+export const FAILURE_STAGES = ['FAILED', 'REAUTH_REQUIRED'] as const;
+
+export interface SupportFailureView {
+  step: string | null;
+  reason: string | null;
+  rawReason: string | null;
+  message: string | null;
+  source: 'funnel' | 'audit' | 'session';
+  createdAt: Date;
+}
+
+const clipStr = (v: unknown, n: number): string | null =>
+  typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null;
+
+/**
+ * Failure summary from an onboarding audit row, used when the funnel table has
+ * no `failed` row (funnel rows are pruned / older clients never sent them).
+ * `sanitize` strips emails, tokens and query strings from free text.
+ */
+export function failureFromAudit(
+  row: { fromStage: string | null; toStage: string; detail: unknown; createdAt: Date },
+  sanitize: (s: string) => string,
+): SupportFailureView | null {
+  if (!(FAILURE_STAGES as readonly string[]).includes(row.toStage)) return null;
+  const d = row.detail && typeof row.detail === 'object' ? (row.detail as Record<string, unknown>) : {};
+  const rawMessage = clipStr(d.message, 500) ?? clipStr(d.error, 500);
+  const reason =
+    clipStr(d.reason, 60) ?? clipStr(d.code, 60) ?? (row.toStage === 'REAUTH_REQUIRED' ? 'reauth_required' : null);
+  return {
+    step: clipStr(row.fromStage, 40)?.toLowerCase() ?? null,
+    reason,
+    rawReason: clipStr(d.rawReason, 60) ?? clipStr(d.errorCode, 60),
+    message: rawMessage ? sanitize(rawMessage) || null : null,
+    source: 'audit',
+    createdAt: row.createdAt,
+  };
+}
