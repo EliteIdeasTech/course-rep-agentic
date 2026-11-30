@@ -25,3 +25,4 @@ export * from './onboarding-transition';
 export * from './university-portal-memory';
 export * from './portal-funnel-events';
 export * from './support-webhook';
+export * from './support-portal-guidance';

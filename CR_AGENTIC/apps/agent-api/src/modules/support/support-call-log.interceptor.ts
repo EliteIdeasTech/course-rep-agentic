@@ -39,6 +39,9 @@ export class SupportCallLogInterceptor implements NestInterceptor {
       dryRun: body.dryRun === true ? true : undefined,
       idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey.slice(0, 100) : undefined,
       noteLength: typeof body.note === 'string' ? body.note.length : undefined,
+      actor: typeof body.actor === 'string' ? body.actor.slice(0, 60) : undefined,
+      kind: typeof body.kind === 'string' ? body.kind.slice(0, 20) : undefined,
+      resourceIdParam: req.params?.id ?? req.params?.jobId ?? undefined,
       keyFp: keyFingerprint(req.headers.authorization),
     };
     const write = (status: number, error?: string) => {

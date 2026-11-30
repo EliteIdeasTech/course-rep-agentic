@@ -3,6 +3,7 @@ import {
   OnboardingStage,
   recordOnboardingTransition,
   getKnownStudentPortalUrl,
+  getSupportPortalGuidance,
 } from '@cr-agentic/database';
 import { createLogger, writeAuditLog } from '@cr-agentic/observability';
 import {
@@ -10,7 +11,7 @@ import {
   PortalCandidateResult,
   HiddenCandidate,
 } from '@cr-agentic/portal-discovery';
-import { LmsType, portalMatchKey } from '@cr-agentic/shared';
+import { applySupportPortalGuidance, hasSupportGuidance, LmsType, portalMatchKey } from '@cr-agentic/shared';
 import type { DiscoveryFindPortalJob } from '@cr-agentic/shared';
 
 
@@ -40,7 +41,25 @@ export class FindPortalProcessor {
         knownPortalUrl: knownPortalUrl ?? undefined,
       });
 
-      const candidates = this.ensureKnownPortalFirst(detailed.candidates, knownPortalUrl);
+      // Support-agent guidance: pinned / verified portals first, portals marked
+      // bad removed, student-reported URLs offered (support_portal_overrides,
+      // support_issues). Empty guidance leaves candidates unchanged.
+      const guidance = await getSupportPortalGuidance({
+        universityId: session.universityId,
+        universityName: session.universityName,
+      });
+      const candidates = applySupportPortalGuidance(
+        this.ensureKnownPortalFirst(detailed.candidates, knownPortalUrl),
+        guidance,
+        (p) => ({
+          loginUrl: p.loginUrl,
+          portalName: p.portalName,
+          label: 'Student portal',
+          lmsType: (p.lmsType as LmsType | null) ?? LmsType.GENERIC,
+          confidence: p.confidence,
+          evidence: [p.evidence],
+        }),
+      );
 
       await this.persistCandidates(onboardingSessionId, candidates);
       await this.persistHidden(onboardingSessionId, detailed.hidden);
@@ -68,6 +87,9 @@ export class FindPortalProcessor {
           hiddenCount: detailed.hidden.length,
           hiddenReasons: detailed.hidden.map((h) => `${h.host}:${h.reason}`),
           knownPortalUrl: knownPortalUrl ?? null,
+          supportGuidance: hasSupportGuidance(guidance)
+            ? { pinned: Boolean(guidance.pin), verified: guidance.verified.length, bad: guidance.bad.length, studentReported: guidance.studentReported.length }
+            : null,
         },
       );
 

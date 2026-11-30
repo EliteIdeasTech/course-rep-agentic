@@ -4,7 +4,8 @@ import { Public } from '../auth/public.decorator';
 import { SupportAgentGuard } from './support-agent.guard';
 import { SupportCallLogInterceptor } from './support-call-log.interceptor';
 import { SupportOpsService } from './support-ops.service';
-import { SupportOutreachDto, SupportPushDto, SupportRetryDto } from './support-ops.dto';
+import { SupportOutreachDto, SupportPushDto } from './support-ops.dto';
+import { SupportRetryAccessDto } from './support-access.dto';
 
 /**
  * Narrow ops API for the "Course Rep School Portal Connect Support" agent.
@@ -38,9 +39,10 @@ export class SupportOpsController {
     return this.ops.unconnected(days, limit);
   }
 
+  /** Retrigger deep scrape / portal discovery. Rate limited (429 + retryAfterSec). */
   @Post('users/:userId/retry-import')
-  retry(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: SupportRetryDto) {
-    return this.ops.retryImport(userId, dto.sessionId);
+  retry(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: SupportRetryAccessDto) {
+    return this.ops.retryImport(userId, dto.sessionId, { actor: dto.actor, issueId: dto.issueId });
   }
 
   /** courses_imported | portal_found only. 1 per template per user per day. */
