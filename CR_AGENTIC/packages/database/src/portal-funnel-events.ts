@@ -1,5 +1,6 @@
 import {
   classifyFunnelError,
+  classifyPortalUnreachable,
   supportEventForFunnel,
   funnelReasonForLoginReason,
   funnelStepForStage,
@@ -66,6 +67,10 @@ export async function recordFunnelEvent(input: FunnelEventInput): Promise<void> 
         errorCode: kind === 'portal_found' ? null : (input.reason ?? null),
         rawErrorCode: kind === 'portal_found' ? null : (input.rawReason ?? null),
         errorMessage: kind === 'portal_found' ? null : (input.message ?? null),
+        unreachableKind:
+          kind === 'failed' && input.reason === 'portal_unreachable' && typeof input.metadata?.unreachableKind === 'string'
+            ? input.metadata.unreachableKind
+            : null,
       });
     }
   } catch {
@@ -103,12 +108,23 @@ export function funnelEventForTransition(
     const raw = typeof detail?.reason === 'string' ? detail.reason : null;
     const msg = typeof detail?.message === 'string' ? detail.message : undefined;
     const classified = msg ? classifyFunnelError({ message: msg }) : undefined;
+    const reason = funnelReasonForLoginReason(raw, msg);
+    // Network-level failure reaching the portal from our server (DNS, reset,
+    // timeout, TLS). Its own reason + kind so support does not read it as
+    // "the student needs to sign in again".
+    const unreachableKind =
+      reason === 'portal_unreachable'
+        ? (typeof detail?.unreachableKind === 'string' ? detail.unreachableKind : classifyPortalUnreachable(msg))
+        : null;
+    const metadata: Record<string, unknown> = {};
+    if (typeof detail?.portalHost === 'string') metadata.portalHost = detail.portalHost;
+    if (unreachableKind) metadata.unreachableKind = unreachableKind;
     return {
       sessionId,
       event: 'failed',
       step: fromStep,
       fromStep,
-      reason: funnelReasonForLoginReason(raw, msg),
+      reason,
       rawReason: raw,
       errorClass:
         typeof detail?.errorClass === 'string'
@@ -118,7 +134,7 @@ export function funnelEventForTransition(
             : null,
       message: classified?.message ?? null,
       source,
-      metadata: typeof detail?.portalHost === 'string' ? { portalHost: detail.portalHost } : null,
+      metadata: Object.keys(metadata).length ? metadata : null,
     };
   }
   return { sessionId, event: 'step', step: funnelStepForStage(to), fromStep, source };

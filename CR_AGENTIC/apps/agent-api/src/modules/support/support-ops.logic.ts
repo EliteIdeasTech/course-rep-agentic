@@ -2,6 +2,7 @@
  * Pure rules for the support agent ops API (no Nest / Prisma), unit-tested.
  */
 import { timingSafeEqual, createHash } from 'crypto';
+import { classifyPortalUnreachable } from '@cr-agentic/shared';
 
 /** Bearer check against SUPPORT_AGENT_API_KEY. Empty key = API disabled. */
 export function supportKeyMatches(authorization: string | undefined, expected: string | undefined): boolean {
@@ -73,7 +74,7 @@ export function planRetry(s: {
   }
 }
 
-export const PORTAL_STATUSES = ['not_found', 'found', 'login_failed', 'importing', 'fixed', 'unknown'] as const;
+export const PORTAL_STATUSES = ['not_found', 'found', 'login_failed', 'unreachable', 'importing', 'fixed', 'unknown'] as const;
 export type PortalStatus = (typeof PORTAL_STATUSES)[number];
 
 const LOGIN_REASONS = new Set([
@@ -95,6 +96,10 @@ export function portalStatusFor(s: {
 }): PortalStatus {
   if (!s.stage) return 'unknown';
   if (s.lastFailureReason === 'no_portal_found') return 'not_found';
+  // Our server could not reach the portal (DNS, reset, timeout, TLS). The
+  // session sits in REAUTH_REQUIRED so the student can still sign in on their
+  // phone, but this is not a sign-in failure.
+  if (s.lastFailureReason === 'portal_unreachable') return 'unreachable';
   if (s.stage === 'REAUTH_REQUIRED' || (s.lastFailureReason && LOGIN_REASONS.has(s.lastFailureReason))) {
     return 'login_failed';
   }
@@ -117,6 +122,14 @@ export const OUTREACH_TEMPLATES = ['portal_help', 'portal_fixed_retry', 'use_wit
 export type OutreachTemplate = (typeof OUTREACH_TEMPLATES)[number];
 
 export const OUTREACH_NOTE_MAX = 300;
+
+/** Portal status values the main API outreach templates accept. */
+export type OutreachPortalStatus = Exclude<PortalStatus, 'unreachable'>;
+
+/** Maps an ops portal status to one the main API outreach templates accept. */
+export function outreachPortalStatus(status: PortalStatus): OutreachPortalStatus {
+  return status === 'unreachable' ? 'found' : status;
+}
 
 /** Stages an audit row can move to that mean the attempt failed. */
 export const FAILURE_STAGES = ['FAILED', 'REAUTH_REQUIRED'] as const;
@@ -145,12 +158,22 @@ export function failureFromAudit(
   if (!(FAILURE_STAGES as readonly string[]).includes(row.toStage)) return null;
   const d = row.detail && typeof row.detail === 'object' ? (row.detail as Record<string, unknown>) : {};
   const rawMessage = clipStr(d.message, 500) ?? clipStr(d.error, 500);
-  const reason =
+  const recorded =
     clipStr(d.reason, 60) ?? clipStr(d.code, 60) ?? (row.toStage === 'REAUTH_REQUIRED' ? 'reauth_required' : null);
+  // Older rows recorded network failures as credential_login_error (e.g.
+  // Marmara, 7 Oct: ERR_CONNECTION_RESET). Surface them as portal_unreachable.
+  const unreachable =
+    recorded === 'portal_unreachable' ||
+    ((recorded === 'credential_login_error' || recorded === 'reauth_required') &&
+      classifyPortalUnreachable(rawMessage) !== null);
+  const reason = unreachable ? 'portal_unreachable' : recorded;
   return {
     step: clipStr(row.fromStage, 40)?.toLowerCase() ?? null,
     reason,
-    rawReason: clipStr(d.rawReason, 60) ?? clipStr(d.errorCode, 60),
+    rawReason:
+      clipStr(d.rawReason, 60) ??
+      clipStr(d.errorCode, 60) ??
+      (unreachable && recorded !== 'portal_unreachable' ? recorded : null),
     message: rawMessage ? sanitize(rawMessage) || null : null,
     source: 'audit',
     createdAt: row.createdAt,

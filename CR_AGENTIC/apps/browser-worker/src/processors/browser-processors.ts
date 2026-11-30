@@ -1,4 +1,4 @@
-import { sanitizeFunnelMessage } from '@cr-agentic/shared';
+import { classifyPortalUnreachable, sanitizeFunnelMessage } from '@cr-agentic/shared';
 import { Job, UnrecoverableError } from 'bullmq';
 import { prisma, OnboardingStage, recordOnboardingTransition, recordSuccessfulPortalLogin } from '@cr-agentic/database';
 import { createLogger, writeAuditLog, metrics, startSpan } from '@cr-agentic/observability';
@@ -295,17 +295,16 @@ export class BrowserProcessors {
         );
         // Network-level failures (portal blocks our server IP, DNS, TLS reset,
         // timeouts) mean the student must sign in from their own device.
-        const unreachable =
-          /net::ERR_(CONNECTION_(RESET|REFUSED|CLOSED|TIMED_OUT)|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|TIMED_OUT|SSL_PROTOCOL_ERROR|CERT_)|page\.goto: Timeout/i.test(
-            message,
-          );
+        const unreachableKind = classifyPortalUnreachable(message);
         await this.finishCredentialLogin(sessionId, OnboardingStage.REAUTH_REQUIRED, {
-          reason: unreachable ? 'portal_unreachable' : 'credential_login_error',
+          reason: unreachableKind ? 'portal_unreachable' : 'credential_login_error',
+          ...(unreachableKind ? { unreachableKind } : {}),
           portalHost,
           errorClass: err instanceof Error ? (err.name !== 'Error' ? err.name : err.constructor.name) : typeof err,
           message: sanitizeFunnelMessage(message),
         }, log).catch(() => undefined);
         metrics.increment('browser.credential_login.failure');
+        if (unreachableKind) metrics.increment(`browser.credential_login.portal_unreachable.${unreachableKind}`);
         // Credentials are already deleted: a retry can only fail. Do not retry.
         throw new UnrecoverableError(message);
       } finally {

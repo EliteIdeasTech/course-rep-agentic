@@ -30,6 +30,8 @@ export interface SupportEventExtra {
   errorCode?: string | null;
   rawErrorCode?: string | null;
   errorMessage?: string | null;
+  /** For `failed` with code `portal_unreachable`: dns | connection | timeout | tls. */
+  unreachableKind?: string | null;
   courseCount?: number | null;
   stuckMinutes?: number | null;
 }
@@ -152,6 +154,7 @@ export async function buildSupportPayloadForSession(
     errorCode: extra.errorCode ?? null,
     rawErrorCode: extra.rawErrorCode ?? null,
     errorMessage: extra.errorMessage ?? null,
+    unreachableKind: extra.unreachableKind ?? null,
     attemptCount,
     failureCount,
     courseCount,
