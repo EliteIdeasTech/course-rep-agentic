@@ -100,9 +100,59 @@ export function hostOf(url: string): string {
   }
 }
 
+/** ISO 3166-1 alpha-2 codes whose ccTLD differs from the code. */
+const ISO2_TLD_EXCEPTIONS: Record<string, string> = { gb: 'uk' };
+
+/**
+ * Country name ("Ghana") or ISO 3166-1 alpha-2 code ("GH", as stored in
+ * users.signupCountry) → ccTLD. US codes/names return undefined: US schools
+ * use generic TLDs (see GENERIC_TLD_COUNTRIES).
+ */
 export function countryTld(country?: string): string | undefined {
   if (!country) return undefined;
-  return COUNTRY_TLD[country.trim().toLowerCase()];
+  const key = country.trim().toLowerCase();
+  if (!key) return undefined;
+  if (COUNTRY_TLD[key]) return COUNTRY_TLD[key];
+  if (/^[a-z]{2}$/.test(key) && key !== 'us') return ISO2_TLD_EXCEPTIONS[key] ?? key;
+  return undefined;
+}
+
+function isUsCountry(country?: string): boolean {
+  const key = (country ?? '').trim().toLowerCase();
+  return key === 'us' || GENERIC_TLD_COUNTRIES.has(key);
+}
+
+/**
+ * Expected ccTLD for the school: from its country, else from the ccTLD of its
+ * own website / known portal (e.g. htu.edu.gh → gh). Undefined when unknown.
+ */
+export function expectedCountryTld(school: SchoolIdentity): string | undefined {
+  const fromCountry = countryTld(school.country);
+  if (fromCountry) return fromCountry;
+  if (isUsCountry(school.country)) return undefined;
+  for (const u of [school.website, school.knownPortalUrl]) {
+    if (!u) continue;
+    const tld = lastLabel(hostOf(u.startsWith('http') ? u : `https://${u}`));
+    if (/^[a-z]{2}$/.test(tld) && !GENERIC_TLDS.has(tld)) return tld;
+  }
+  return undefined;
+}
+
+/**
+ * True only for a match on a significant name word (>= 4 chars, e.g. "marmara",
+ * "lagos"). Acronyms like "htu" or "uni"+prefix are shared by many schools
+ * worldwide, so they are not enough to accept a foreign ccTLD host.
+ */
+export function hostStronglyMatchesSchool(host: string, universityName: string): boolean {
+  const compact = host.replace(/[.-]/g, '');
+  const words = universityName
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !NAME_STOPWORDS.has(w));
+  return words.some((w) => compact.includes(w));
 }
 
 function lastLabel(host: string): string {
@@ -173,11 +223,9 @@ export function ownershipProblem(
   if (SAAS_HOST_RE.test(host)) return nameMatch ? null : 'other_school';
 
   const tld = lastLabel(host);
-  const expected = countryTld(school.country);
-  const countryKey = (school.country ?? '').trim().toLowerCase();
+  const expected = expectedCountryTld(school);
 
   if (GENERIC_TLDS.has(tld)) {
-    if (tld === 'edu' && GENERIC_TLD_COUNTRIES.has(countryKey)) return nameMatch ? null : 'other_school';
     return nameMatch ? null : 'other_school';
   }
 
@@ -186,9 +234,12 @@ export function ownershipProblem(
     if (tld === expected) return null;
     return 'other_country';
   }
-  if (GENERIC_TLD_COUNTRIES.has(countryKey)) return 'other_country';
-  // Country unknown or unmapped: accept academic ccTLD hosts that carry the name.
-  return nameMatch ? null : 'other_school';
+  if (isUsCountry(school.country)) return 'other_country';
+  // Country unknown: a foreign ccTLD host needs a real name word, not just an
+  // acronym. "Ho Technical University" (HTU, Ghana) must not accept
+  // sis.htu.edu.jo (a Jordan HTU) just because the host contains "htu".
+  if (!nameMatch) return 'other_school';
+  return hostStronglyMatchesSchool(host, school.universityName) ? null : 'other_country';
 }
 
 function loginSignal(meta: PageMetadata, lmsType: LmsType): string | null {
