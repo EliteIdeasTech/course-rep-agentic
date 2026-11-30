@@ -112,6 +112,25 @@ export function isClientFunnelEvent(v: unknown): v is ClientFunnelEvent {
   return typeof v === 'string' && (CLIENT_FUNNEL_EVENTS as readonly string[]).includes(v);
 }
 
+/** Network-level reason our server could not open the school portal. */
+export type PortalUnreachableKind = 'dns' | 'connection' | 'timeout' | 'tls';
+
+/**
+ * Classifies a navigation / fetch error as "portal unreachable from our
+ * server" (DNS failure, connection reset/refused, network timeout, TLS
+ * failure). Returns null for anything else, including page-level timeouts such
+ * as waiting for a selector, which mean the page loaded but looked different.
+ */
+export function classifyPortalUnreachable(message: unknown): PortalUnreachableKind | null {
+  if (typeof message !== 'string' || !message) return null;
+  const m = message;
+  if (/net::ERR_NAME_NOT_RESOLVED|net::ERR_NAME_RESOLUTION_FAILED|ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(m)) return 'dns';
+  if (/net::ERR_(SSL_[A-Z_]+|CERT_[A-Z_]+|BAD_SSL_CLIENT_AUTH_CERT)|ERR_SSL|EPROTO|certificate|UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_HAS_EXPIRED/i.test(m)) return 'tls';
+  if (/net::ERR_(CONNECTION_TIMED_OUT|TIMED_OUT)|ETIMEDOUT|ESOCKETTIMEDOUT|page\.goto: Timeout|navigation timeout/i.test(m)) return 'timeout';
+  if (/net::ERR_(CONNECTION_(RESET|REFUSED|CLOSED|FAILED|ABORTED)|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|TUNNEL_CONNECTION_FAILED|NETWORK_CHANGED|SOCKET_NOT_CONNECTED)|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|socket hang up/i.test(m)) return 'connection';
+  return null;
+}
+
 /** Maps a browser-worker LoginFailureReason (login-outcome.ts) to a funnel reason. */
 export function funnelReasonForLoginReason(reason: unknown, message?: string): FunnelFailureReason {
   switch (reason) {
@@ -130,7 +149,8 @@ export function funnelReasonForLoginReason(reason: unknown, message?: string): F
     case 'login_form_not_found':
       return 'page_structure_changed';
     case 'portal_unreachable':
-      return message && /timeout/i.test(message) ? 'timeout' : 'portal_unreachable';
+      // Its own reason, timeouts included: the portal did not answer our server.
+      return 'portal_unreachable';
     case 'credentials_expired':
       // Credentials sat in the queue past their 5-minute TTL.
       return 'timeout';
@@ -195,9 +215,9 @@ export function classifyFunnelError(err: unknown): ClassifiedFunnelError {
 function reasonFor(msg: string, status: number | undefined, errorClass: string): FunnelFailureReason {
   if (status === 429) return 'rate_limited';
   if (status === 401 && /credential|password|username/i.test(msg)) return 'login_rejected';
-  if (/TimeoutError/i.test(errorClass) || /timeout|timed out|ETIMEDOUT|ERR_TIMED_OUT/i.test(msg)) return 'timeout';
-  if (/net::ERR_|ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|getaddrinfo|socket hang up|ERR_SSL|certificate/i.test(msg))
-    return 'portal_unreachable';
+  if (classifyPortalUnreachable(msg)) return 'portal_unreachable';
+  if (/TimeoutError/i.test(errorClass) || /timeout|timed out/i.test(msg)) return 'timeout';
+  if (/net::ERR_/i.test(msg)) return 'portal_unreachable';
   if (/captcha|recaptcha|hcaptcha/i.test(msg)) return 'captcha_required';
   if (/\botp\b|one[- ]time|verification code|two[- ]factor|2fa|mfa/i.test(msg)) return 'otp_required';
   if (/waiting for (selector|locator)|locator\.|no (login )?form|element (is )?not (found|visible|attached)|strict mode violation|selector/i.test(msg))

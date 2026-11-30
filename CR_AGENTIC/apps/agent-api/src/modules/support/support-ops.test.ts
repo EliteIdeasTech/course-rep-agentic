@@ -17,7 +17,7 @@ import {
   verifySupportWebhookSignature,
 } from '@cr-agentic/shared';
 import { supportWebhookConfig } from '@cr-agentic/database';
-import { clampInt, failureFromAudit, keyFingerprint, mainApiTestReason, planRetry, portalStatusFor, supportKeyMatches } from './support-ops.logic';
+import { clampInt, failureFromAudit, keyFingerprint, mainApiTestReason, outreachPortalStatus, planRetry, portalStatusFor, supportKeyMatches } from './support-ops.logic';
 
 test('funnel rows map to support events', () => {
   assert.equal(supportEventForFunnel({ event: 'failed', reason: 'start_failed' }), 'start_failed');
@@ -133,6 +133,10 @@ test('portal status for outreach copy', () => {
   assert.equal(portalStatusFor({ stage: 'PORTAL_SUGGESTED', candidateCount: 2, lastFailureReason: null }), 'found');
   assert.equal(portalStatusFor({ stage: 'DEEP_DISCOVERY', candidateCount: 1, lastFailureReason: null }), 'importing');
   assert.equal(portalStatusFor({ stage: null, candidateCount: 0, lastFailureReason: null }), 'unknown');
+  // Unreachable from our server is not a sign-in failure, even in REAUTH_REQUIRED.
+  assert.equal(portalStatusFor({ stage: 'REAUTH_REQUIRED', candidateCount: 1, lastFailureReason: 'portal_unreachable' }), 'unreachable');
+  assert.equal(outreachPortalStatus('unreachable'), 'found');
+  assert.equal(outreachPortalStatus('login_failed'), 'login_failed');
 });
 
 test('emitSupportEvent returns immediately and never throws, even when delivery fails', async () => {
@@ -170,6 +174,18 @@ test('failureFromAudit: FAILED/REAUTH rows become sanitized failures, others ign
   const r = failureFromAudit({ fromStage: null, toStage: 'REAUTH_REQUIRED', detail: null, createdAt: at }, strip)!;
   assert.equal(r.reason, 'reauth_required');
   assert.equal(r.message, null);
+  // Marmara, 7 Oct: old rows logged a connection reset as credential_login_error.
+  const m = failureFromAudit(
+    { fromStage: 'LOGIN_IN_PROGRESS', toStage: 'REAUTH_REQUIRED', detail: { reason: 'credential_login_error', message: 'page.goto: net::ERR_CONNECTION_RESET at https://bys.marmara.edu.tr/' }, createdAt: at },
+    strip,
+  )!;
+  assert.equal(m.reason, 'portal_unreachable');
+  assert.equal(m.rawReason, 'credential_login_error');
+  const c = failureFromAudit(
+    { fromStage: 'LOGIN_IN_PROGRESS', toStage: 'REAUTH_REQUIRED', detail: { reason: 'credential_login_error', message: 'locator.fill: waiting for locator' }, createdAt: at },
+    strip,
+  )!;
+  assert.equal(c.reason, 'credential_login_error');
 });
 
 test('supportTestSignal flags reviewer logins, demo school and demo portal, not short real names', () => {

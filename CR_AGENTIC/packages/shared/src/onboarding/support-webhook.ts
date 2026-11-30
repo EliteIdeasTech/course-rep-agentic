@@ -77,7 +77,17 @@ export interface SupportWebhookPayload {
   portalUrl: string | null;
   stage: string | null;
   step: string | null;
-  error: { code: string | null; rawCode: string | null; message: string | null } | null;
+  error: {
+    code: string | null;
+    rawCode: string | null;
+    message: string | null;
+    /**
+     * Set when code is `portal_unreachable`: our server could not reach the
+     * portal (dns | connection | timeout | tls). Not a sign-in problem; the
+     * student can still sign in on their own phone.
+     */
+    unreachableKind?: string | null;
+  } | null;
   /** Onboarding sessions this user has started (all schools). */
   attemptCount: number;
   /** `failed` funnel rows in this session so far. */
@@ -104,6 +114,7 @@ export interface SupportWebhookContext {
   errorCode?: string | null;
   rawErrorCode?: string | null;
   errorMessage?: string | null;
+  unreachableKind?: string | null;
   attemptCount?: number;
   failureCount?: number;
   courseCount?: number | null;
@@ -133,6 +144,9 @@ export function buildSupportWebhookPayload(ctx: SupportWebhookContext): SupportW
           code: clip(ctx.errorCode, 40),
           rawCode: clip(ctx.rawErrorCode, 60),
           message: sanitizeFunnelMessage(ctx.errorMessage ?? '') || null,
+          ...(ctx.errorCode === 'portal_unreachable'
+            ? { unreachableKind: clip(ctx.unreachableKind, 20) }
+            : {}),
         }
       : null,
     attemptCount: Math.max(0, Math.floor(ctx.attemptCount ?? 0)),

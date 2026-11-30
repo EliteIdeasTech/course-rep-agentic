@@ -30,6 +30,7 @@ import {
   FAILURE_STAGES,
   failureFromAudit,
   mainApiTestReason,
+  outreachPortalStatus,
   planRetry,
   type SupportFailureView,
   portalStatusFor,
@@ -639,7 +640,11 @@ export class SupportOpsService {
         note: dto.note,
         variables: {
           schoolName: session?.universityName ?? undefined,
-          portalStatus,
+          // The main API outreach templates do not know 'unreachable' yet. The
+          // portal was found and the student can sign in on their phone, so the
+          // closest copy is 'found' ("you're one sign-in away"), never
+          // 'login_failed'.
+          portalStatus: outreachPortalStatus(portalStatus),
         },
         context: { jobId: session?.id ?? null, requestedBy: 'support_agent' },
       });

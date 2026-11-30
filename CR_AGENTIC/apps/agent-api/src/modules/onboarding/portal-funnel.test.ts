@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aggregateFunnel,
+  buildSupportWebhookPayload,
   classifyFunnelError,
+  classifyPortalUnreachable,
   funnelReasonForLoginReason,
   funnelStepForStage,
   isClientFunnelEvent,
@@ -27,7 +29,8 @@ test('login reasons map to structured funnel reasons', () => {
   assert.equal(funnelReasonForLoginReason('captcha_required'), 'captcha_required');
   assert.equal(funnelReasonForLoginReason('mfa_required'), 'otp_required');
   assert.equal(funnelReasonForLoginReason('login_form_not_found'), 'page_structure_changed');
-  assert.equal(funnelReasonForLoginReason('portal_unreachable', 'page.goto: Timeout 60000ms exceeded'), 'timeout');
+  // Unreachable is its own reason, timeouts included (no longer folded into 'timeout').
+  assert.equal(funnelReasonForLoginReason('portal_unreachable', 'page.goto: Timeout 60000ms exceeded'), 'portal_unreachable');
   assert.equal(funnelReasonForLoginReason('portal_unreachable', 'net::ERR_CONNECTION_RESET'), 'portal_unreachable');
   assert.equal(
     funnelReasonForLoginReason('credential_login_error', 'locator.fill: waiting for locator("#password")'),
@@ -48,7 +51,9 @@ test('classifyFunnelError keeps the real class + status and picks a reason', () 
   assert.equal(c.reason, 'server_error');
   const t = classifyFunnelError({ name: 'TimeoutError', message: 'Navigation timeout of 60000 ms exceeded' });
   assert.equal(t.errorClass, 'TimeoutError');
-  assert.equal(t.reason, 'timeout');
+  assert.equal(t.reason, 'portal_unreachable');
+  // A page-level wait (page loaded, element missing) is still a plain timeout.
+  assert.equal(classifyFunnelError({ name: 'TimeoutError', message: 'locator.click: Timeout 30000ms exceeded' }).reason, 'timeout');
   assert.equal(classifyFunnelError({ message: 'Too many', status: 429 }).reason, 'rate_limited');
   assert.equal(classifyFunnelError({ message: 'Please solve the reCAPTCHA' }).reason, 'captcha_required');
   assert.equal(classifyFunnelError({ message: 'Enter the OTP sent to your phone' }).reason, 'otp_required');
@@ -116,9 +121,49 @@ test('transition events: cancel keeps step, failure maps reason, success is a st
     'browser_worker',
   );
   assert.equal(e.errorClass, 'TimeoutError');
-  assert.equal(e.reason, 'timeout');
+  assert.equal(e.reason, 'portal_unreachable');
+  assert.deepEqual(e.metadata, { unreachableKind: 'timeout' });
   const ok = funnelEventForTransition('s1', 'PORTAL_SUGGESTED', 'PORTAL_CONFIRMED', undefined, 'server');
   assert.deepEqual([ok.event, ok.step, ok.fromStep], ['step', 'portal_accepted', 'portal_suggested']);
+});
+
+test('classifyPortalUnreachable: DNS, reset, timeout, TLS; not page-level problems', () => {
+  assert.equal(classifyPortalUnreachable('page.goto: net::ERR_NAME_NOT_RESOLVED at https://htu.app.edu/'), 'dns');
+  assert.equal(classifyPortalUnreachable('getaddrinfo ENOTFOUND portal.example.edu'), 'dns');
+  assert.equal(classifyPortalUnreachable('page.goto: net::ERR_CONNECTION_RESET at https://bys.marmara.edu.tr/'), 'connection');
+  assert.equal(classifyPortalUnreachable('connect ECONNREFUSED 1.2.3.4:443'), 'connection');
+  assert.equal(classifyPortalUnreachable('page.goto: net::ERR_CONNECTION_TIMED_OUT'), 'timeout');
+  assert.equal(classifyPortalUnreachable('page.goto: Timeout 60000ms exceeded.'), 'timeout');
+  assert.equal(classifyPortalUnreachable('net::ERR_CERT_DATE_INVALID'), 'tls');
+  assert.equal(classifyPortalUnreachable('locator.fill: waiting for locator("#password")'), null);
+  assert.equal(classifyPortalUnreachable('locator.click: Timeout 30000ms exceeded'), null);
+  assert.equal(classifyPortalUnreachable(undefined), null);
+});
+
+test('Marmara case: connection reset becomes a portal_unreachable failed event with its kind', () => {
+  const f = funnelEventForTransition(
+    's1',
+    'LOGIN_IN_PROGRESS',
+    'REAUTH_REQUIRED',
+    { reason: 'portal_unreachable', unreachableKind: 'connection', portalHost: 'bys.marmara.edu.tr', message: 'page.goto: net::ERR_CONNECTION_RESET at https://bys.marmara.edu.tr/' },
+    'browser_worker',
+  );
+  assert.equal(f.event, 'failed');
+  assert.equal(f.reason, 'portal_unreachable');
+  assert.deepEqual(f.metadata, { portalHost: 'bys.marmara.edu.tr', unreachableKind: 'connection' });
+  // Older writers: credential_login_error + network message.
+  const old = funnelEventForTransition('s1', 'LOGIN_IN_PROGRESS', 'REAUTH_REQUIRED', { reason: 'credential_login_error', message: 'page.goto: net::ERR_CONNECTION_RESET' }, 'browser_worker');
+  assert.equal(old.reason, 'portal_unreachable');
+  assert.deepEqual(old.metadata, { unreachableKind: 'connection' });
+});
+
+test('support webhook: failed + portal_unreachable carries unreachableKind, other codes do not', () => {
+  const base = { deliveryId: 'd', event: 'failed' as const, now: new Date('2026-11-30T17:00:00Z'), userId: 'u', sessionId: 's' };
+  const p = buildSupportWebhookPayload({ ...base, errorCode: 'portal_unreachable', unreachableKind: 'connection' });
+  assert.equal(p.event, 'failed');
+  assert.deepEqual(p.error, { code: 'portal_unreachable', rawCode: null, message: null, unreachableKind: 'connection' });
+  const q = buildSupportWebhookPayload({ ...base, errorCode: 'login_rejected', unreachableKind: 'connection' });
+  assert.equal(q.error && 'unreachableKind' in q.error, false);
 });
 
 test('route -> step for request errors', () => {
