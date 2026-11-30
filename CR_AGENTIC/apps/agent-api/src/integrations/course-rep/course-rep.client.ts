@@ -232,6 +232,56 @@ export class CourseRepClient {
     );
   }
 
+  /**
+   * Support agent: student lookup / profile / free-text email (main API audits
+   * every read with actor + purpose). Errors drop the request path so the
+   * search text (an email or phone) never lands in a log line.
+   */
+  async supportStudentSearch(q: {
+    q: string;
+    by?: string;
+    limit?: string;
+    actor: string;
+    purpose: string;
+  }): Promise<Record<string, unknown>> {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') qs.set(k, String(v));
+    return this.scrubbed(() => this.request<Record<string, unknown>>(`/internal/support/students?${qs.toString()}`));
+  }
+
+  async supportStudentProfile(ref: string, ctx: { actor: string; purpose: string }): Promise<Record<string, unknown>> {
+    const qs = new URLSearchParams({ actor: ctx.actor, purpose: ctx.purpose });
+    return this.scrubbed(() =>
+      this.request<Record<string, unknown>>(
+        `/internal/support/students/${encodeURIComponent(ref)}/profile?${qs.toString()}`,
+      ),
+    );
+  }
+
+  async supportStudentEmail(userId: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.scrubbed(() =>
+      this.request<Record<string, unknown>>(`/internal/support/students/${encodeURIComponent(userId)}/email`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    );
+  }
+
+  private async scrubbed<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      const e = err as Error & { status?: number; body?: string };
+      const clean = new Error(`Course Rep API support students call failed: ${e.status ?? 'network'}`) as Error & {
+        status?: number;
+        body?: string;
+      };
+      clean.status = e.status;
+      clean.body = e.body;
+      throw clean;
+    }
+  }
+
   /** Support agent: templated outreach (email or push). Rate limit + log live in the main API. */
   async supportOutreach(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     return this.request<Record<string, unknown>>('/internal/support/outreach', {

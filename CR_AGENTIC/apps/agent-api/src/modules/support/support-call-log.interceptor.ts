@@ -27,13 +27,22 @@ export class SupportCallLogInterceptor implements NestInterceptor {
     }>();
     const started = Date.now();
     const handler = context.getHandler().name;
-    const userId = req.params?.userId ?? req.query?.userId;
+    const userId = req.params?.userId ?? req.query?.userId ?? (req.params?.ref && UUID.test(req.params.ref) ? req.params.ref : undefined);
     const jobId = req.query?.jobId ?? (req.body?.sessionId as string | undefined);
     const body = req.body ?? {};
     const meta = {
       method: req.method,
       path: (req.originalUrl ?? req.url).split('?')[0].slice(0, 120),
-      query: req.query ? Object.fromEntries(Object.entries(req.query).map(([k, v]) => [k, String(v).slice(0, 60)])) : undefined,
+      // Search text (q) can be an email, phone or name: log its length only.
+      query: req.query
+        ? Object.fromEntries(
+            Object.entries(req.query).map(([k, v]) =>
+              k === 'q' ? ['qLength', String(String(v).length)] : [k, String(v).slice(0, 60)],
+            ),
+          )
+        : undefined,
+      purpose: typeof body.purpose === 'string' ? body.purpose.slice(0, 200) : undefined,
+      textLength: typeof body.text === 'string' ? body.text.length : undefined,
       template: typeof body.template === 'string' ? body.template : undefined,
       channel: typeof body.channel === 'string' ? body.channel : undefined,
       dryRun: body.dryRun === true ? true : undefined,
