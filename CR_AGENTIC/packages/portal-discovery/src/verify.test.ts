@@ -4,7 +4,10 @@ import { LmsType } from '@cr-agentic/shared';
 import type { PageMetadata } from './types';
 import {
   baseDomain,
+  countryTld,
+  expectedCountryTld,
   hostMatchesSchool,
+  hostStronglyMatchesSchool,
   ownershipProblem,
   portalLabel,
   verifyCandidate,
@@ -95,6 +98,46 @@ describe('ownership helpers', () => {
   });
   it("treats the school's own website domain as owned even on a generic TLD", () => {
     assert.equal(ownershipProblem('https://portal.someschool.com/', { universityName: 'Zed College', website: 'https://www.someschool.com' }), null);
+  });
+});
+
+describe('country when the session has none (free-typed school)', () => {
+  const HTU_NO_COUNTRY = { universityName: 'Ho Technical University' };
+
+  it('maps ISO-2 codes from users.signupCountry to ccTLDs', () => {
+    assert.equal(countryTld('GH'), 'gh');
+    assert.equal(countryTld('gb'), 'uk');
+    assert.equal(countryTld('US'), undefined);
+    assert.equal(countryTld('Turkiye'), 'tr');
+    assert.equal(countryTld(''), undefined);
+  });
+
+  it('infers the ccTLD from the school website when country is missing', () => {
+    assert.equal(expectedCountryTld({ universityName: 'X', website: 'https://www.htu.edu.gh' }), 'gh');
+    assert.equal(expectedCountryTld({ universityName: 'X', website: 'example.com' }), undefined);
+    assert.equal(expectedCountryTld({ universityName: 'X', country: 'GH', website: 'a.edu.ng' }), 'gh');
+  });
+
+  it('rejects a foreign ccTLD host that only shares an acronym (sis.htu.edu.jo, 19 Oct case)', () => {
+    assert.equal(ownershipProblem('https://sis.htu.edu.jo/', HTU_NO_COUNTRY), 'other_country');
+    const r = verifyCandidate(page('https://sis.htu.edu.jo/', { hasLoginForm: true }), LmsType.GENERIC, HTU_NO_COUNTRY);
+    assert.equal(r.verified, false);
+  });
+
+  it('accepts the right country once signupCountry fills it in', () => {
+    const htuGh = { universityName: 'Ho Technical University', country: 'GH' };
+    assert.equal(ownershipProblem('https://portal.htu.edu.gh/', htuGh), null);
+    assert.equal(ownershipProblem('https://sis.htu.edu.jo/', htuGh), 'other_country');
+  });
+
+  it('still accepts a ccTLD host carrying a real name word when country is unknown', () => {
+    assert.equal(ownershipProblem('https://bys.marmara.edu.tr/', { universityName: 'Marmara University' }), null);
+    assert.equal(hostStronglyMatchesSchool('bys.marmara.edu.tr', 'Marmara University'), true);
+    assert.equal(hostStronglyMatchesSchool('sis.htu.edu.jo', 'Ho Technical University'), false);
+  });
+
+  it('keeps US schools on generic TLDs only', () => {
+    assert.equal(ownershipProblem('https://canvas.harvard.co.uk/', { universityName: 'Harvard University', country: 'US' }), 'other_country');
   });
 });
 

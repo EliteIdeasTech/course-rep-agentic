@@ -28,6 +28,7 @@ import {
   sessionIsDemo,
   universityIsDemo as universityRecordIsDemo,
 } from './reviewer-demo';
+import { resolveDiscoveryCountry } from './school-country';
 
 const ONBOARDING_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -58,7 +59,10 @@ export class OnboardingService {
     const user = await this.courseRep.getUser(userId);
 
     const loaded = await this.lookupUniversity(dto.universityId);
-    const resolved = this.withUniversityName(dto, loaded);
+    const resolved = {
+      ...this.withUniversityName(dto, loaded),
+      country: resolveDiscoveryCountry(dto.country, loaded, user),
+    };
     if (universityRecordIsDemo(loaded)) {
       return this.startReviewerDemo(userId, resolved);
     }
@@ -196,8 +200,12 @@ export class OnboardingService {
   ) {
     const provisionalUserId = randomUUID();
     const needsName = !dto.universityName?.trim();
-    const loaded = needsName ? await this.lookupUniversity(dto.universityId) : undefined;
-    const resolved = this.withUniversityName(dto, loaded);
+    const loaded =
+      needsName || !dto.country?.trim() ? await this.lookupUniversity(dto.universityId) : undefined;
+    const resolved = {
+      ...this.withUniversityName(dto, loaded),
+      country: resolveDiscoveryCountry(dto.country, loaded),
+    };
     const testAccount = classifyTestAccount({ clientHint: client.testAccountHint });
 
     const session = await prisma.onboardingSession.create({

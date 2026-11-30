@@ -16,6 +16,10 @@ export interface CourseRepUser {
   email?: string;
   universityId?: string;
   departmentId?: string;
+  /** Profile country, when the main API returns it. */
+  country?: string | null;
+  /** ISO-2 country seen at signup (e.g. "GH"), when the main API returns it. */
+  signupCountry?: string | null;
 }
 
 @Injectable()
