@@ -15,7 +15,6 @@ import {
   supportTestSignal,
   type SupportPushTemplate,
 } from '@cr-agentic/shared';
-import { createLogger } from '@cr-agentic/observability';
 import { AgentNotificationService } from '../notifications/notifications.service';
 import { DeepDiscoveryService } from '../onboarding/deep-discovery.service';
 import { PortalService } from '../onboarding/portal.service';
@@ -38,6 +37,9 @@ import {
   type OutreachTemplate,
   type PortalStatus,
 } from './support-ops.logic';
+import { retryRateDecision } from './support-access.logic';
+import { RETRY_AUDIT_ACTION, SupportAccessService } from './support-access.service';
+import { createLogger, writeAuditLog } from '@cr-agentic/observability';
 
 /** Buchi's standing rule: no outreach to anyone who signed up before 1 Oct 2026. */
 export const OUTREACH_SIGNUP_FLOOR = new Date('2026-10-01T00:00:00+01:00');
@@ -53,6 +55,7 @@ export class SupportOpsService {
     private readonly deepDiscovery: DeepDiscoveryService,
     private readonly portal: PortalService,
     private readonly courseRep: CourseRepClient,
+    private readonly access: SupportAccessService,
   ) {}
 
   /* ------------------------------ status ------------------------------ */
@@ -510,7 +513,13 @@ export class SupportOpsService {
 
   /* ------------------------------- retry ------------------------------ */
 
-  async retryImport(userId: string, sessionId?: string) {
+  /**
+   * Server-side retrigger (deep scrape or portal discovery). Rate limited per
+   * student and globally (RETRY_LIMITS, counted from audit_logs so it holds
+   * across restarts). Never needs or takes portal credentials.
+   */
+  async retryImport(userId: string, sessionId?: string, opts: { actor?: string; issueId?: string } = {}) {
+    const actor = opts.actor ?? 'support_agent';
     const session = await this.pickSession(userId, sessionId);
     const account = await prisma.connectedAccount.findFirst({
       where: { onboardingSessionId: session.id },
@@ -527,11 +536,34 @@ export class SupportOpsService {
     if (plan.action === 'none') {
       throw new ConflictException({ jobId: session.id, stage: session.stage, retried: false, reason: plan.reason });
     }
+    const history = await this.access.retryHistory(session.userId);
+    const rate = retryRateDecision({
+      userRecent: history.user.map((r) => r.createdAt),
+      globalLastHour: history.global.map((r) => r.createdAt),
+      now: new Date(),
+    });
+    if (!rate.allowed) {
+      throw new HttpException(
+        { jobId: session.id, retried: false, reason: 'rate_limited', detail: rate.reason, retryAfterSec: rate.retryAfterSec, limits: history.limits },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
     const result =
       plan.action === 'deep_scrape'
         ? await this.deepDiscovery.start(session.userId, session.id)
         : await this.portal.discover(session.userId, session.id);
-    this.logger.info({ jobId: session.id, userId, action: plan.action }, 'Support retry started');
+    this.logger.info({ jobId: session.id, userId, action: plan.action, actor }, 'Support retry started');
+    await writeAuditLog({
+      action: RETRY_AUDIT_ACTION,
+      resourceType: 'support_retry',
+      resourceId: session.userId,
+      metadata: { actor, jobId: session.id, action: plan.action, issueId: opts.issueId ?? null },
+    }).catch((err) => this.logger.warn({ err: (err as Error).message }, 'retry audit write failed'));
+    if (opts.issueId) {
+      await this.access
+        .logIssueEvent(opts.issueId, actor, 'retry', { jobId: session.id, action: plan.action })
+        .catch(() => undefined);
+    }
     return { jobId: session.id, retried: true, action: plan.action, result };
   }
 

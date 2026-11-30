@@ -13,6 +13,8 @@ type PortalSuccessEntry = {
 
 type PortalHints = {
   portalLoginSuccesses?: Record<string, PortalSuccessEntry>;
+  /** Set by a support `pin` override; login-count promotion never replaces it. */
+  supportPin?: { url: string; overrideId: string; at: string };
   [key: string]: unknown;
 };
 
@@ -118,7 +120,8 @@ export async function recordSuccessfulPortalLogin(opts: {
 
   let studentPortalUrl = existing?.studentPortalUrl ?? null;
   let promoted = false;
-  if (next.count >= PORTAL_LOGIN_SUCCESS_THRESHOLD) {
+  const pinnedKey = hints.supportPin?.url ? normalizePortalLoginUrl(hints.supportPin.url) : null;
+  if (next.count >= PORTAL_LOGIN_SUCCESS_THRESHOLD && (!pinnedKey || pinnedKey === url)) {
     const currentKey = studentPortalUrl
       ? normalizePortalLoginUrl(studentPortalUrl)
       : null;

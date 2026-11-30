@@ -10,3 +10,4 @@ export * from './onboarding/school-input';
 export * from './onboarding/test-account';
 export * from './onboarding/portal-funnel';
 export * from './onboarding/support-webhook';
+export * from './onboarding/support-portal-guidance';

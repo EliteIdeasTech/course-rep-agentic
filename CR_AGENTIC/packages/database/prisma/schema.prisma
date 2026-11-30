@@ -683,3 +683,99 @@ model OnboardingFunnelEvent {
   @@index([event, reason])
   @@map("onboarding_funnel_events")
 }
+
+/// Portal-connect issue raised by the support agent, the builder, CR Agentic
+/// or the app. One shared record so everyone sees the same state. Never holds
+/// portal passwords, OTPs or session cookies (rejected at the API).
+model SupportIssue {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String?   @db.Uuid
+  onboardingSessionId String? @db.Uuid
+  universityId   String?   @db.Uuid
+  universityName String
+  /// scheme://host/path only
+  portalUrl      String?
+  /// FUNNEL_STEPS value or free short label (find_portal, login, import ...)
+  step           String?
+  /// short machine label, e.g. wrong_portal, portal_unreachable, login_rejected, no_courses
+  symptom        String
+  /// sanitised, max 1000 chars
+  details        String?
+  /// sanitised student-supplied info: { portalUrl, screenshots[], attachmentRefs[], notes }
+  studentInfo    Json?
+  /// open | investigating | waiting_student | fix_in_progress | fixed | wont_fix | duplicate
+  status         String    @default("open")
+  /// low | normal | high
+  severity       String    @default("normal")
+  /// support_agent | builder | cr_agentic | mobile | web
+  source         String
+  assignee       String?
+  linkedPrs      String[]  @default([])
+  resolution     String?
+  /// caller-chosen key; a repeat create returns the existing issue
+  idempotencyKey String?   @unique
+  createdBy      String
+  updatedBy      String
+  resolvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  events SupportIssueEvent[]
+
+  @@index([status, updatedAt])
+  @@index([universityId])
+  @@index([universityName])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("support_issues")
+}
+
+/// Append-only timeline for a SupportIssue (created, comment, status, link, retry ...).
+model SupportIssueEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  issueId    String   @db.Uuid
+  actor      String
+  kind       String
+  fromStatus String?
+  toStatus   String?
+  note       String?
+  data       Json?
+  createdAt  DateTime @default(now())
+
+  issue SupportIssue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@index([issueId, createdAt])
+  @@index([createdAt])
+  @@map("support_issue_events")
+}
+
+/// Reversible portal guidance per school, written through the support API.
+/// kind: pin (sets university_cache.studentPortalUrl/lmsType, previous values
+/// kept here) | verified (offered as a candidate) | bad (never suggested).
+/// Reverting sets revertedAt; rows are never deleted.
+model SupportPortalOverride {
+  id             String    @id @default(uuid()) @db.Uuid
+  /// university_cache.universityId (real id, or name-derived id)
+  universityKey  String    @db.Uuid
+  universityId   String?   @db.Uuid
+  universityName String
+  kind           String
+  loginUrl       String
+  /// portalMatchKey(loginUrl)
+  matchKey       String
+  lmsType        LmsType?
+  reason         String
+  issueId        String?   @db.Uuid
+  /// pin only: { studentPortalUrl, lmsType } before this override
+  previous       Json?
+  createdBy      String
+  revertedAt     DateTime?
+  revertedBy     String?
+  revertReason   String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([universityKey, revertedAt])
+  @@index([createdAt])
+  @@map("support_portal_overrides")
+}
